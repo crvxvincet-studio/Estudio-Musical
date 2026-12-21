@@ -198,6 +198,23 @@
     .dropzone.dragover { border-color: var(--accent); background: var(--accent-soft); }
     .import-status { font-size: 11.5px; color: var(--accent); font-weight: 600; margin-top: 4px; }
 
+
+    .sync-wave-wrap {
+      position: relative; width: 100%; max-width: 100%; height: 112px;
+      border-radius: 10px; background: #0B1B22; overflow: hidden;
+      border: 1px solid var(--border); touch-action: none; user-select: none;
+    }
+    #syncWaveCanvas { width: 100%; height: 100%; display: block; cursor: ew-resize; }
+    .speed-live-sel {
+      font-size: 11px; font-weight: 700; padding: 4px 6px; border-radius: 7px;
+      border: 1px solid var(--border); background: var(--surface-alt); color: var(--ink);
+    }
+    .rec-on { background: var(--err) !important; color: #fff !important; border-color: var(--err) !important; }
+    .audio-badge {
+      display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700;
+      padding: 3px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent);
+    }
+
     @media print {
       header, .quick-strip, .transport, .mic-bar, .follow-strip, .toast, .modal-backdrop, #prepView { display: none !important; }
       .card { box-shadow: none; border: none; padding: 0; }
@@ -255,6 +272,13 @@
             <button type="button" class="scope-btn active" id="scopeRangeBtn">Tramo</button>
             <button type="button" class="scope-btn" id="scopeFullBtn">Completa</button>
           </div>
+          <select id="liveSpeedSel" class="speed-live-sel" aria-label="Velocidad en vivo" title="Ajustar velocidad en clase">
+            <option value="0.5">0.5×</option>
+            <option value="0.75">0.75×</option>
+            <option value="1" selected>1.0×</option>
+            <option value="1.25">1.25×</option>
+          </select>
+          <span id="refAudioBadge" class="audio-badge" style="display:none;">🎧 Audio</span>
           <span id="timeCounter" style="font-size:11.5px;font-weight:700;color:var(--muted);margin-left:auto;">C1 · 4/4</span>
         </div>
 
@@ -342,6 +366,44 @@
           <button type="button" id="loadSampleTabBtn">Cargar ejemplo TAB</button>
           <button type="button" id="cloneLessonBtn">Clonar clase actual</button>
         </div>
+      </section>
+
+      <section class="card" id="audioSyncCard">
+        <div class="score-head">
+          <div>
+            <div class="score-title" style="font-size:14.5px;">Pista de audio y sincronización (Onda / Waveform)</div>
+            <div class="score-sub">Adjunta o graba audio real sin quitar la partitura. Usa <strong>Detectar pulsos</strong> como borrador o <strong>Tap</strong> y arrastra las marcas <code>C1, C2…</code> sobre la onda.</div>
+          </div>
+          <span id="syncAudioStatus" class="lesson-meta">Sin pista adjunta</span>
+        </div>
+
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+          <label class="btn-primary" style="font-size:12px;font-weight:600;padding:6px 10px;border-radius:8px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;">
+            Subir audio
+            <input id="refAudioInput" type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.webm" style="display:none;" />
+          </label>
+          <button type="button" id="recAudioBtn">⏺ Grabar pista</button>
+          <button type="button" id="clearAudioBtn">Quitar pista</button>
+          <select id="syncSpeedSel" class="speed-live-sel" aria-label="Velocidad de revisión">
+            <option value="0.5">0.5×</option>
+            <option value="0.75">0.75×</option>
+            <option value="1" selected>1.0×</option>
+            <option value="1.25">1.25×</option>
+          </select>
+        </div>
+
+        <div class="sync-wave-wrap" id="syncWaveWrap">
+          <canvas id="syncWaveCanvas" width="900" height="112"></canvas>
+        </div>
+
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+          <button type="button" id="syncPlayBtn">▶ Escuchar pista</button>
+          <button type="button" id="syncTapBtn" class="btn-copper">📍 Tap compás</button>
+          <button type="button" id="autoOnsetsBtn">Detectar pulsos (borrador)</button>
+          <button type="button" id="resetMarkersBtn">Reiniciar marcas</button>
+          <span id="syncTimeLabel" class="lesson-meta" style="margin-left:auto;">0.00 s · 0 marcas</span>
+        </div>
+        <div id="syncMarkersSummary" class="measure-pills" style="margin-top:6px;"></div>
       </section>
 
       <section class="card">

@@ -178,6 +178,416 @@ const Z12_LIB = {"metadata": {"version": "4.5", "tipo": "Catálogo Transmodal Z1
     }
     function evKey(m, e) { return `${m}:${e}`; }
 
+    // ── Ported from Partitura Viva (grok-workspace): Guitar fundamental check + PitchStabilizer + listening profiles ──
+    const LISTENING_PROFILES = {
+      guitar: {
+        name: "guitar", minFreq: 70, maxFreq: 1200, clarityThreshold: 0.36,
+        stabilityMs: 40, octaveShifts: [-24, -12, 12, 24], rmsNoiseFloor: 0.0035,
+        fftSize: 4096, highpassHz: 30, dropoutMs: 240, outlierFrames: 4, bias: "guitar"
+      },
+      melody: {
+        name: "melody", minFreq: 80, maxFreq: 1800, clarityThreshold: 0.70,
+        stabilityMs: 80, octaveShifts: [-12, 12], rmsNoiseFloor: 0.009,
+        fftSize: 4096, highpassHz: 55, dropoutMs: 100, outlierFrames: 1, bias: "strict"
+      }
+    };
+    function getListeningProfile() {
+      return state.audioEngine === "piano-warm" ? LISTENING_PROFILES.melody : LISTENING_PROFILES.guitar;
+    }
+
+    function normCorrAt(buf, lag) {
+      const n = buf.length - lag;
+      if (lag < 2 || n < 32) return 0;
+      let sum = 0, e1 = 0, e2 = 0;
+      const step = n > 2048 ? 2 : 1;
+      for (let i = 0; i < n; i += step) {
+        const a = buf[i] || 0, b = buf[i + lag] || 0;
+        sum += a * b; e1 += a * a; e2 += b * b;
+      }
+      const den = Math.sqrt(e1 * e2);
+      return den > 1e-9 ? sum / den : 0;
+    }
+
+    function preferFundamental(buf, sampleRate, freq, minFreq, maxDivisor = 4, bias = "guitar") {
+      if (!freq || freq < 1) return freq;
+      let best = freq;
+      let bestScore = normCorrAt(buf, Math.round(sampleRate / freq));
+      for (let d = 2; d <= Math.min(4, maxDivisor); d++) {
+        const lower = freq / d;
+        if (lower < minFreq) continue;
+        const score = normCorrAt(buf, Math.round(sampleRate / lower));
+        const ok = bias === "guitar"
+          ? (score >= 0.28 && score >= bestScore - 0.1)
+          : (score >= 0.40 && score > bestScore + 0.06);
+        if (ok) { best = lower; bestScore = score; }
+      }
+      return best;
+    }
+
+    class PitchStabilizer {
+      constructor(windowSize = 4, dropoutMs = 240) {
+        this.windowSize = windowSize;
+        this.dropoutMs = dropoutMs;
+        this.recent = []; this.held = null; this.lastLoudAt = 0; this.misses = 0;
+      }
+      reset() { this.recent = []; this.held = null; this.lastLoudAt = 0; this.misses = 0; }
+      setDropout(ms) { this.dropoutMs = ms; }
+      snapOctave(evt) {
+        if (!this.held) return evt;
+        const diff = Math.abs(evt.midi - this.held.midi);
+        if (diff === 12 || diff === 24) {
+          return { ...evt, midi: this.held.midi };
+        }
+        return evt;
+      }
+      majority() {
+        if (!this.recent.length) return null;
+        const counts = new Map();
+        let best = null, bestC = 0;
+        for (const m of this.recent) {
+          const c = (counts.get(m) || 0) + 1; counts.set(m, c);
+          if (c > bestC) { bestC = c; best = m; }
+        }
+        return best;
+      }
+      push(evt) {
+        if (!evt || evt.silent) {
+          if (this.held && evt && evt.timestamp - this.lastLoudAt < this.dropoutMs) {
+            return { ...this.held, timestamp: evt.timestamp, rms: evt.rms };
+          }
+          this.recent = []; this.misses = 0; return evt;
+        }
+        this.lastLoudAt = evt.timestamp;
+        const snapped = this.snapOctave(evt);
+        this.recent.push(snapped.midi);
+        if (this.recent.length > this.windowSize) this.recent.shift();
+        const mode = this.majority();
+        if (mode === null) { this.held = snapped; return snapped; }
+        if (snapped.midi !== mode && this.misses < 2 && this.held) {
+          this.misses++;
+          return { ...this.held, timestamp: evt.timestamp, rms: evt.rms, confidence: evt.confidence };
+        }
+        this.misses = 0;
+        const stable = { ...snapped, midi: mode };
+        this.held = stable;
+        return stable;
+      }
+    }
+    const _pitchStabilizer = new PitchStabilizer(4, 240);
+
+    // ── Reference Audio Track + IndexedDB + Waveform Editor + Tap-to-Sync + RMS Onsets ──
+    const AUDIO_DB_NAME = "em_audio_db_v1";
+    const AUDIO_STORE = "tracks";
+    const _refAudio = {
+      el: new Audio(),
+      lessonId: null,
+      blob: null,
+      url: null,
+      name: "",
+      duration: 0,
+      buffer: null,
+      markers: [], // [{ m: measureIndex, t: seconds }]
+      tapNextMeasure: 0,
+      rafId: null,
+      draggingIdx: -1,
+      mediaRecorder: null,
+      recChunks: [],
+      recStream: null
+    };
+    _refAudio.el.preload = "auto";
+    _refAudio.el.preservesPitch = true;
+
+    function openAudioDb() {
+      return new Promise((resolve, reject) => {
+        if (!window.indexedDB) { reject(new Error("no-idb")); return; }
+        const req = indexedDB.open(AUDIO_DB_NAME, 1);
+        req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains(AUDIO_STORE)) req.result.createObjectStore(AUDIO_STORE); };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+    async function idbSaveTrack(lessonId, record) {
+      try {
+        const db = await openAudioDb();
+        await new Promise((res, rej) => {
+          const tx = db.transaction(AUDIO_STORE, "readwrite");
+          tx.objectStore(AUDIO_STORE).put(record, lessonId);
+          tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+        });
+      } catch (_) {}
+    }
+    async function idbLoadTrack(lessonId) {
+      try {
+        const db = await openAudioDb();
+        return await new Promise((res) => {
+          const tx = db.transaction(AUDIO_STORE, "readonly");
+          const rq = tx.objectStore(AUDIO_STORE).get(lessonId);
+          rq.onsuccess = () => res(rq.result || null);
+          rq.onerror = () => res(null);
+        });
+      } catch (_) { return null; }
+    }
+    async function idbDeleteTrack(lessonId) {
+      try {
+        const db = await openAudioDb();
+        await new Promise((res) => {
+          const tx = db.transaction(AUDIO_STORE, "readwrite");
+          tx.objectStore(AUDIO_STORE).delete(lessonId);
+          tx.oncomplete = res; tx.onerror = res;
+        });
+      } catch (_) {}
+    }
+
+    function updateAudioBadge() {
+      const b = document.getElementById("refAudioBadge");
+      const st = document.getElementById("syncAudioStatus");
+      const hasTrack = Boolean(_refAudio.url && _refAudio.lessonId === state.activeLessonId);
+      if (b) b.style.display = hasTrack ? "inline-flex" : "none";
+      if (st) st.textContent = hasTrack
+        ? `${_refAudio.name || "Pista adjunta"} · ${_refAudio.duration ? _refAudio.duration.toFixed(1) + " s" : ""} · ${_refAudio.markers.length} marca(s)`
+        : "Sin pista adjunta";
+      renderSyncMarkersSummary();
+    }
+
+    function renderSyncMarkersSummary() {
+      const box = document.getElementById("syncMarkersSummary");
+      const lbl = document.getElementById("syncTimeLabel");
+      if (lbl) lbl.textContent = `${(_refAudio.el.currentTime || 0).toFixed(2)} s · ${_refAudio.markers.length} marcas`;
+      if (!box) return;
+      box.innerHTML = "";
+      _refAudio.markers.sort((a, b) => a.m - b.m).forEach((mk) => {
+        const sp = document.createElement("span");
+        sp.className = "measure-pill in-range";
+        sp.textContent = `C${mk.m + 1}: ${mk.t.toFixed(2)}s`;
+        sp.style.cursor = "pointer";
+        sp.title = "Saltar a esta marca";
+        sp.addEventListener("click", () => {
+          if (_refAudio.url) { _refAudio.el.currentTime = mk.t; drawSyncWaveform(); }
+        });
+        box.appendChild(sp);
+      });
+    }
+
+    function drawSyncWaveform() {
+      const canvas = document.getElementById("syncWaveCanvas");
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      const rect = canvas.getBoundingClientRect();
+      const W = Math.max(300, Math.round(rect.width || canvas.width));
+      const H = Math.max(80, Math.round(rect.height || 112));
+      if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = "#0B1B22"; ctx.fillRect(0, 0, W, H);
+
+      // Center baseline
+      ctx.strokeStyle = "rgba(126,224,199,0.2)";
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
+
+      if (!_refAudio.buffer) {
+        ctx.fillStyle = "#9BA8B4"; ctx.font = "600 12px Inter, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("Sube un archivo de audio o pulsa «Grabar pista» para ver la onda", W / 2, H / 2 + 4);
+        return;
+      }
+
+      const data = _refAudio.buffer.getChannelData(0);
+      const step = Math.max(1, Math.floor(data.length / W));
+      ctx.fillStyle = "#4DA087";
+      for (let x = 0; x < W; x++) {
+        let min = 1, max = -1;
+        const base = x * step;
+        for (let i = 0; i < step && base + i < data.length; i++) {
+          const v = data[base + i];
+          if (v < min) min = v;
+          if (v > max) max = v;
+        }
+        const y1 = ((1 - max) * 0.5) * (H - 18) + 14;
+        const y2 = ((1 - min) * 0.5) * (H - 18) + 14;
+        ctx.fillRect(x, y1, 1, Math.max(1, y2 - y1));
+      }
+
+      const dur = Math.max(0.01, _refAudio.duration || _refAudio.buffer.duration);
+      // Draw measure markers (draggable!)
+      _refAudio.markers.forEach((mk) => {
+        const mx = Math.max(6, Math.min(W - 6, (mk.t / dur) * W));
+        ctx.strokeStyle = "#E0915C"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(mx, 0); ctx.lineTo(mx, H); ctx.stroke();
+        ctx.fillStyle = "#E0915C";
+        ctx.fillRect(mx - 12, 2, 24, 15);
+        ctx.fillStyle = "#0F1419"; ctx.font = "700 10px Inter, system-ui, sans-serif";
+        ctx.textAlign = "center"; ctx.fillText(`C${mk.m + 1}`, mx, 13);
+      });
+
+      // Draw current playhead
+      const px = Math.max(0, Math.min(W, ((_refAudio.el.currentTime || 0) / dur) * W));
+      ctx.strokeStyle = "#FFFFFF"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, H); ctx.stroke();
+    }
+
+    function detectOnsetsDraft() {
+      if (!_refAudio.buffer) { showToast("Primero sube o graba una pista de audio"); return; }
+      const buf = _refAudio.buffer;
+      const sr = buf.sampleRate;
+      const data = buf.getChannelData(0);
+      const win = Math.floor(sr * 0.04); // 40ms RMS window
+      const energies = [];
+      for (let i = 0; i + win < data.length; i += win) {
+        let s = 0;
+        for (let j = 0; j < win; j++) { const v = data[i + j]; s += v * v; }
+        energies.push({ t: i / sr, rms: Math.sqrt(s / win) });
+      }
+      if (energies.length < 4) return;
+      const meanRms = energies.reduce((a, b) => a + b.rms, 0) / energies.length;
+      const thresh = Math.max(0.025, meanRms * 1.45);
+      const numM = Math.max(1, state.measures.length);
+      const estBarSec = Math.max(0.8, buf.duration / numM);
+      const minGap = estBarSec * 0.55;
+
+      const peaks = [];
+      for (let i = 1; i < energies.length - 1; i++) {
+        const cur = energies[i];
+        if (cur.rms > thresh && cur.rms >= energies[i - 1].rms && cur.rms > energies[i + 1].rms) {
+          if (!peaks.length || cur.t - peaks[peaks.length - 1] >= minGap) peaks.push(cur.t);
+        }
+      }
+      // Build markers matching measures (start at first peak or 0s)
+      const markers = [];
+      for (let m = 0; m < numM; m++) {
+        const t = m < peaks.length ? peaks[m] : Math.min(buf.duration - 0.1, m * estBarSec);
+        markers.push({ m, t: Number(Math.max(0, t).toFixed(2)) });
+      }
+      _refAudio.markers = markers;
+      _refAudio.tapNextMeasure = numM;
+      saveCurrentTrackMeta();
+      drawSyncWaveform();
+      updateAudioBadge();
+      showToast(`Borrador: ${markers.length} marcas propuestas. Arrástralas sobre la onda para afinar.`);
+    }
+
+    async function loadAudioBlobIntoEditor(blob, name = "Pista grabada", savedMarkers = null) {
+      if (_refAudio.url) URL.revokeObjectURL(_refAudio.url);
+      _refAudio.blob = blob;
+      _refAudio.name = name;
+      _refAudio.lessonId = state.activeLessonId;
+      _refAudio.url = URL.createObjectURL(blob);
+      _refAudio.el.src = _refAudio.url;
+      _refAudio.el.playbackRate = state.speed || 1;
+      try {
+        const ab = await blob.arrayBuffer();
+        const ctx = ensureAudio();
+        _refAudio.buffer = await ctx.decodeAudioData(ab.slice(0));
+        _refAudio.duration = _refAudio.buffer.duration;
+      } catch (_) {
+        _refAudio.buffer = null;
+        _refAudio.duration = 0;
+      }
+      if (Array.isArray(savedMarkers) && savedMarkers.length) {
+        _refAudio.markers = savedMarkers;
+        _refAudio.tapNextMeasure = savedMarkers.length;
+      } else {
+        // Default even markers across measures so playback syncs immediately
+        const dur = _refAudio.duration || Math.max(2, state.measures.length * 2.5);
+        _refAudio.markers = state.measures.map((_, m) => ({ m, t: Number(((m / Math.max(1, state.measures.length)) * dur).toFixed(2)) }));
+        _refAudio.tapNextMeasure = 0;
+      }
+      await idbSaveTrack(state.activeLessonId, { blob, name, markers: _refAudio.markers });
+      drawSyncWaveform();
+      updateAudioBadge();
+    }
+
+    async function saveCurrentTrackMeta() {
+      if (_refAudio.blob && _refAudio.lessonId === state.activeLessonId) {
+        await idbSaveTrack(state.activeLessonId, { blob: _refAudio.blob, name: _refAudio.name, markers: _refAudio.markers });
+      }
+    }
+
+    async function restoreTrackForLesson(lessonId) {
+      const rec = await idbLoadTrack(lessonId);
+      if (rec && rec.blob) {
+        await loadAudioBlobIntoEditor(rec.blob, rec.name || "Pista guardada", rec.markers || []);
+      } else {
+        if (_refAudio.url) { URL.revokeObjectURL(_refAudio.url); }
+        _refAudio.url = null; _refAudio.blob = null; _refAudio.buffer = null;
+        _refAudio.duration = 0; _refAudio.markers = []; _refAudio.lessonId = lessonId;
+        _refAudio.el.removeAttribute("src");
+        drawSyncWaveform();
+        updateAudioBadge();
+      }
+    }
+
+    function syncCursorToAudioTime(tSec) {
+      if (!_refAudio.markers.length) return;
+      const sorted = [..._refAudio.markers].sort((a, b) => a.t - b.t);
+      let activeM = sorted[0].m;
+      for (const mk of sorted) {
+        if (tSec >= mk.t - 0.03) activeM = mk.m;
+        else break;
+      }
+      if (activeM !== state.cursor.m) {
+        state.cursor = { m: Math.min(activeM, state.measures.length - 1), e: 0 };
+        updatePlayheadVisual();
+      }
+    }
+
+    function startAudioSyncLoop() {
+      cancelAnimationFrame(_refAudio.rafId);
+      const tick = () => {
+        if (_refAudio.el.paused || _refAudio.el.ended) {
+          if (_refAudio.el.ended) {
+            if (state.loopOn) {
+              const b = getEffectiveBounds();
+              const startMk = _refAudio.markers.find((x) => x.m === b.start);
+              _refAudio.el.currentTime = startMk ? startMk.t : 0;
+              _refAudio.el.play().catch(() => {});
+            } else {
+              state.playState = "idle";
+              el.playBtn.textContent = "▶";
+              updatePlayheadVisual();
+              return;
+            }
+          } else {
+            drawSyncWaveform(); renderSyncMarkersSummary(); return;
+          }
+        }
+        const t = _refAudio.el.currentTime || 0;
+        const b = getEffectiveBounds();
+        if (state.playScope === "range") {
+          const endNext = _refAudio.markers.find((x) => x.m === b.end + 1);
+          if (endNext && t >= endNext.t) {
+            if (state.loopOn) {
+              const startMk = _refAudio.markers.find((x) => x.m === b.start);
+              _refAudio.el.currentTime = startMk ? startMk.t : 0;
+            } else {
+              _refAudio.el.pause();
+              state.playState = "idle";
+              el.playBtn.textContent = "▶";
+              return;
+            }
+          }
+        }
+        syncCursorToAudioTime(t);
+        drawSyncWaveform();
+        renderSyncMarkersSummary();
+        _refAudio.rafId = requestAnimationFrame(tick);
+      };
+      _refAudio.rafId = requestAnimationFrame(tick);
+    }
+
+    function setGlobalSpeed(spd) {
+      state.speed = Number(spd) || 1;
+      const v = String(state.speed);
+      const s1 = document.getElementById("liveSpeedSel");
+      const s2 = document.getElementById("syncSpeedSel");
+      if (s1 && s1.value !== v) s1.value = v;
+      if (s2 && s2.value !== v) s2.value = v;
+      if (el.speedSelect && el.speedSelect.value !== v) el.speedSelect.value = v;
+      _refAudio.el.playbackRate = state.speed;
+      _refAudio.el.preservesPitch = true;
+      updatePlayheadVisual();
+    }
+
+
     let toastT = null;
     function showToast(msg) { el.toast.textContent = msg; el.toast.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => el.toast.classList.remove("show"), 2200); }
 
@@ -651,7 +1061,15 @@ const Z12_LIB = {"metadata": {"version": "4.5", "tipo": "Catálogo Transmodal Z1
 
     function clearTimers() { clearTimeout(state.playTimer); state.playTimer = null; cancelScheduledClicks(); }
     function stopTransport(reset = true) {
-      clearTimers(); state.playState = "idle"; state._strictPlayedKey = "";
+      clearTimers();
+      cancelAnimationFrame(_refAudio.rafId);
+      if (!_refAudio.el.paused) { _refAudio.el.pause(); }
+      if (reset && _refAudio.url) {
+        const startMk = _refAudio.markers.find((x) => x.m === getEffectiveBounds().start);
+        _refAudio.el.currentTime = startMk ? startMk.t : 0;
+        drawSyncWaveform();
+      }
+      state.playState = "idle"; state._strictPlayedKey = "";
       el.countInBanner.classList.remove("show"); el.playBtn.textContent = "▶";
       if (reset) { state.cursor = { m: getEffectiveBounds().start, e: 0 }; state.eventStates = {}; state.hits = 0; state.misses = 0; }
       updatePlayheadVisual();
@@ -720,6 +1138,21 @@ const Z12_LIB = {"metadata": {"version": "4.5", "tipo": "Catálogo Transmodal Z1
     function togglePlayPause() {
       ensureAudio();
       if (state.playState === "countin") { stopTransport(false); return; }
+      if (_refAudio.url && _refAudio.lessonId === state.activeLessonId) {
+        if (state.playState === "playing") {
+          _refAudio.el.pause(); cancelAnimationFrame(_refAudio.rafId);
+          state.playState = "paused"; el.playBtn.textContent = "▶"; updatePlayheadVisual(); return;
+        }
+        _refAudio.el.playbackRate = state.speed || 1;
+        _refAudio.el.preservesPitch = true;
+        if (state.playState === "idle") {
+          const startMk = _refAudio.markers.find((x) => x.m === getEffectiveBounds().start);
+          _refAudio.el.currentTime = startMk ? startMk.t : 0;
+        }
+        state.playState = "playing"; el.playBtn.textContent = "⏸";
+        _refAudio.el.play().then(() => startAudioSyncLoop()).catch(() => showToast("Pulsa de nuevo para reproducir audio"));
+        updatePlayheadVisual(); return;
+      }
       if (state.playState === "playing") { clearTimers(); state.playState = "paused"; el.playBtn.textContent = "▶"; updatePlayheadVisual(); return; }
       if (state.playState === "paused") { beginLoop(); return; }
       state.cursor = { m: getEffectiveBounds().start, e: 0 }; state.eventStates = {}; state.hits = 0; state.misses = 0;
@@ -818,7 +1251,13 @@ const Z12_LIB = {"metadata": {"version": "4.5", "tipo": "Catálogo Transmodal Z1
         const src = ctx.createMediaStreamSource(stream), an = ctx.createAnalyser();
         const notch = ctx.createBiquadFilter();
         notch.type = "notch"; notch.frequency.value = 60; notch.Q.value = 12;
-        an.fftSize = 1024; src.connect(notch); notch.connect(an);
+        const prof = getListeningProfile();
+        _pitchStabilizer.setDropout(prof.dropoutMs);
+        _pitchStabilizer.reset();
+        const hp = ctx.createBiquadFilter();
+        hp.type = "highpass"; hp.frequency.value = prof.highpassHz;
+        an.fftSize = prof.fftSize || 4096;
+        src.connect(hp); hp.connect(notch); notch.connect(an);
         state.micStream = stream; state.micActive = true; el.micBtn.classList.add("mic-on");
         const buf = new Float32Array(an.fftSize);
         const draw = () => {
@@ -826,9 +1265,21 @@ const Z12_LIB = {"metadata": {"version": "4.5", "tipo": "Catálogo Transmodal Z1
           an.getFloatTimeDomainData(buf);
           let sum = 0; for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
           const db = Math.max(-60, Math.round(20 * Math.log10(Math.sqrt(sum / buf.length) + 1e-6)));
-          const det = detectDownsampled(buf, ctx.sampleRate);
-          el.dbLabel.textContent = det ? `${db} dB · ${midiToName(det.midi)}` : `${db} dB · Gate`;
-          if (det) window.__EM_DETECT__(det.midi, det.conf, Date.now());
+          const profNow = getListeningProfile();
+          _pitchStabilizer.setDropout(profNow.dropoutMs);
+          let rawDet = detectDownsampled(buf, ctx.sampleRate);
+          if (rawDet) {
+            const rawFreq = midiToHz(rawDet.midi);
+            const fundFreq = preferFundamental(buf, ctx.sampleRate, rawFreq, profNow.minFreq, 4, profNow.bias);
+            const adjMidi = Math.round(69 + 12 * Math.log2(fundFreq / state.a4Hz));
+            rawDet = { midi: adjMidi, conf: rawDet.conf };
+          }
+          const stab = _pitchStabilizer.push(rawDet
+            ? { silent: false, midi: rawDet.midi, confidence: rawDet.conf, rms: Math.sqrt(sum / buf.length), timestamp: Date.now() }
+            : { silent: true, rms: Math.sqrt(sum / buf.length), timestamp: Date.now() });
+          const useDet = stab && !stab.silent ? { midi: stab.midi, conf: stab.confidence } : null;
+          el.dbLabel.textContent = useDet ? `${db} dB · ${midiToName(useDet.midi)}` : `${db} dB · Gate`;
+          if (useDet) window.__EM_DETECT__(useDet.midi, useDet.conf, Date.now());
           const wc = el.waveCanvas.getContext("2d"), W = el.waveCanvas.width, H = el.waveCanvas.height;
           wc.clearRect(0, 0, W, H); wc.strokeStyle = "#7EE0C7"; wc.lineWidth = 2; wc.beginPath();
           for (let i = 0; i < buf.length; i++) { const px = (i / buf.length) * W, py = (buf[i] * 0.45 + 0.5) * H; if (i === 0) wc.moveTo(px, py); else wc.lineTo(px, py); }
@@ -1100,6 +1551,7 @@ const Z12_LIB = {"metadata": {"version": "4.5", "tipo": "Catálogo Transmodal Z1
       stopTransport(true);
       renderScore();
       renderPrepView();
+      restoreTrackForLesson(l.id);
     }
 
     function parseNoteTokenToMidi(tok) {
@@ -1604,3 +2056,143 @@ const Z12_LIB = {"metadata": {"version": "4.5", "tipo": "Catálogo Transmodal Z1
     renderPrepView();
     renderScore();
     checkLocalSoundFonts(false);
+    restoreTrackForLesson(state.activeLessonId);
+
+    // ── Live speed & waveform editor listeners ──
+    const _liveSpd = document.getElementById("liveSpeedSel");
+    const _syncSpd = document.getElementById("syncSpeedSel");
+    if (_liveSpd) _liveSpd.addEventListener("change", () => setGlobalSpeed(_liveSpd.value));
+    if (_syncSpd) _syncSpd.addEventListener("change", () => setGlobalSpeed(_syncSpd.value));
+    el.speedSelect.addEventListener("change", () => setGlobalSpeed(el.speedSelect.value));
+
+    const _refInput = document.getElementById("refAudioInput");
+    if (_refInput) _refInput.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0]; if (!file) return;
+      await loadAudioBlobIntoEditor(file, file.name);
+      showToast(`Pista cargada: ${file.name}`);
+      e.target.value = "";
+    });
+
+    const _recBtn = document.getElementById("recAudioBtn");
+    if (_recBtn) _recBtn.addEventListener("click", async () => {
+      if (_refAudio.mediaRecorder && _refAudio.mediaRecorder.state === "recording") {
+        _refAudio.mediaRecorder.stop();
+        _recBtn.classList.remove("rec-on"); _recBtn.textContent = "⏺ Grabar pista";
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        _refAudio.recStream = stream; _refAudio.recChunks = [];
+        const mr = new MediaRecorder(stream);
+        _refAudio.mediaRecorder = mr;
+        mr.ondataavailable = (ev) => { if (ev.data && ev.data.size) _refAudio.recChunks.push(ev.data); };
+        mr.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          const blob = new Blob(_refAudio.recChunks, { type: mr.mimeType || "audio/webm" });
+          const stamp = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+          await loadAudioBlobIntoEditor(blob, `Grabación ${stamp}`);
+          showToast("Pista grabada y lista en la onda");
+        };
+        mr.start();
+        _recBtn.classList.add("rec-on"); _recBtn.textContent = "⏹ Detener grabación";
+        showToast("Grabando audio…");
+      } catch (_) {
+        showToast("No se pudo acceder al micrófono para grabar.");
+      }
+    });
+
+    const _clrAudio = document.getElementById("clearAudioBtn");
+    if (_clrAudio) _clrAudio.addEventListener("click", async () => {
+      if (!_refAudio.el.paused) _refAudio.el.pause();
+      cancelAnimationFrame(_refAudio.rafId);
+      if (_refAudio.url) URL.revokeObjectURL(_refAudio.url);
+      _refAudio.url = null; _refAudio.blob = null; _refAudio.buffer = null;
+      _refAudio.duration = 0; _refAudio.markers = [];
+      _refAudio.el.removeAttribute("src");
+      await idbDeleteTrack(state.activeLessonId);
+      drawSyncWaveform(); updateAudioBadge();
+      showToast("Pista de audio eliminada");
+    });
+
+    const _syncPlay = document.getElementById("syncPlayBtn");
+    if (_syncPlay) _syncPlay.addEventListener("click", () => {
+      if (!_refAudio.url) { showToast("Sube o graba una pista primero"); return; }
+      if (_refAudio.el.paused) {
+        _refAudio.el.playbackRate = state.speed || 1;
+        _refAudio.el.preservesPitch = true;
+        _refAudio.el.play().then(() => { _syncPlay.textContent = "⏸ Pausar pista"; startAudioSyncLoop(); });
+      } else {
+        _refAudio.el.pause(); _syncPlay.textContent = "▶ Escuchar pista"; drawSyncWaveform();
+      }
+    });
+    _refAudio.el.addEventListener("pause", () => { if (_syncPlay) _syncPlay.textContent = "▶ Escuchar pista"; });
+    _refAudio.el.addEventListener("ended", () => { if (_syncPlay) _syncPlay.textContent = "▶ Escuchar pista"; });
+
+    const _tapBtn = document.getElementById("syncTapBtn");
+    if (_tapBtn) _tapBtn.addEventListener("click", () => {
+      if (!_refAudio.url) { showToast("Sube o graba una pista primero"); return; }
+      const m = Math.min(_refAudio.tapNextMeasure, state.measures.length - 1);
+      const t = Number((_refAudio.el.currentTime || 0).toFixed(2));
+      const idx = _refAudio.markers.findIndex((x) => x.m === m);
+      if (idx >= 0) _refAudio.markers[idx].t = t;
+      else _refAudio.markers.push({ m, t });
+      _refAudio.tapNextMeasure = (m + 1) % state.measures.length;
+      saveCurrentTrackMeta();
+      drawSyncWaveform(); updateAudioBadge();
+      showToast(`Marca C${m + 1} fijada en ${t.toFixed(2)} s`);
+    });
+
+    const _autoBtn = document.getElementById("autoOnsetsBtn");
+    if (_autoBtn) _autoBtn.addEventListener("click", detectOnsetsDraft);
+
+    const _rstMk = document.getElementById("resetMarkersBtn");
+    if (_rstMk) _rstMk.addEventListener("click", () => {
+      if (!_refAudio.duration) return;
+      _refAudio.markers = state.measures.map((_, m) => ({ m, t: Number(((m / Math.max(1, state.measures.length)) * _refAudio.duration).toFixed(2)) }));
+      _refAudio.tapNextMeasure = 0;
+      saveCurrentTrackMeta(); drawSyncWaveform(); updateAudioBadge();
+      showToast("Marcas reiniciadas de forma uniforme");
+    });
+
+    // Pointer drag markers on waveform canvas
+    const _swCanvas = document.getElementById("syncWaveCanvas");
+    if (_swCanvas) {
+      const timeAtEvent = (ev) => {
+        const rect = _swCanvas.getBoundingClientRect();
+        const x = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
+        return (x / Math.max(1, rect.width)) * Math.max(0.01, _refAudio.duration || 1);
+      };
+      _swCanvas.addEventListener("pointerdown", (ev) => {
+        if (!_refAudio.buffer) return;
+        const tClick = timeAtEvent(ev);
+        const tol = Math.max(0.12, (_refAudio.duration || 1) * 0.03);
+        let found = -1, bestD = tol;
+        _refAudio.markers.forEach((mk, idx) => {
+          const d = Math.abs(mk.t - tClick);
+          if (d < bestD) { bestD = d; found = idx; }
+        });
+        if (found >= 0) {
+          _refAudio.draggingIdx = found;
+          _swCanvas.setPointerCapture(ev.pointerId);
+        } else {
+          _refAudio.el.currentTime = tClick;
+          syncCursorToAudioTime(tClick);
+          drawSyncWaveform(); renderSyncMarkersSummary();
+        }
+      });
+      _swCanvas.addEventListener("pointermove", (ev) => {
+        if (_refAudio.draggingIdx < 0 || !_refAudio.buffer) return;
+        const tNew = Number(Math.max(0, Math.min(_refAudio.duration, timeAtEvent(ev))).toFixed(2));
+        _refAudio.markers[_refAudio.draggingIdx].t = tNew;
+        drawSyncWaveform(); renderSyncMarkersSummary();
+      });
+      const stopDrag = () => {
+        if (_refAudio.draggingIdx >= 0) {
+          _refAudio.draggingIdx = -1;
+          saveCurrentTrackMeta();
+          showToast("Marca ajustada");
+        }
+      };
+      _swCanvas.addEventListener("pointerup", stopDrag);
+      _swCanvas.addEventListener("pointercancel", stopDrag);
+    }
