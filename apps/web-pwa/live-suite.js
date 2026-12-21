@@ -188,15 +188,144 @@ const Z12_LIB = {"metadata": {"version": "4.5", "tipo": "Catálogo Transmodal Z1
       if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
       return audioCtx;
     }
+    // Real SoundFont (.sf2/.sf3) hook + Karplus-Strong plucked acoustic guitar + warm piano
+    let _masterBus = null, _reverbNode = null, _sfAvailable = { guitar: false, piano: false };
+    state.audioEngine = "guitar-ks"; // "guitar-ks" | "piano-warm" | "soundfont"
+
+    function ensureAudioBus() {
+      const ctx = ensureAudio(); if (!ctx) return null;
+      if (_masterBus) return { ctx, out: _masterBus };
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -16; comp.knee.value = 18; comp.ratio.value = 3;
+      comp.attack.value = 0.008; comp.release.value = 0.16;
+
+      // Subtle room impulse response for natural acoustic tail
+      const irLen = Math.floor(ctx.sampleRate * 0.9);
+      const irBuf = ctx.createBuffer(2, irLen, ctx.sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const d = irBuf.getChannelData(ch);
+        for (let i = 0; i < irLen; i++) {
+          d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / irLen, 3.2) * 0.25;
+        }
+      }
+      _reverbNode = ctx.createConvolver();
+      _reverbNode.buffer = irBuf;
+      const wet = ctx.createGain(); wet.gain.value = 0.18;
+      const dry = ctx.createGain(); dry.gain.value = 0.92;
+
+      const bus = ctx.createGain(); bus.gain.value = 0.85;
+      bus.connect(dry); dry.connect(comp);
+      bus.connect(_reverbNode); _reverbNode.connect(wet); wet.connect(comp);
+      comp.connect(ctx.destination);
+      _masterBus = bus;
+      return { ctx, out: _masterBus };
+    }
+
+    function playKarplusStrong(ctx, out, freq, dur) {
+      const totalDur = Math.max(0.45, Math.min(3.5, dur + 0.75));
+      const sr = ctx.sampleRate;
+      const N = Math.max(2, Math.round(sr / freq));
+      const totalSamples = Math.floor(sr * totalDur);
+      const buf = ctx.createBuffer(1, totalSamples, sr);
+      const outData = buf.getChannelData(0);
+      const ring = new Float32Array(N);
+
+      // Warm plucked excitation (filtered noise burst)
+      let prevN = 0;
+      for (let i = 0; i < N; i++) {
+        const white = Math.random() * 2 - 1;
+        prevN = 0.6 * prevN + 0.4 * white;
+        ring[i] = prevN;
+      }
+      const damp = freq < 160 ? 0.9965 : (freq < 330 ? 0.9945 : 0.9915);
+      let idx = 0;
+      for (let i = 0; i < totalSamples; i++) {
+        const cur = ring[idx];
+        const nextIdx = (idx + 1) % N;
+        ring[idx] = (cur + ring[nextIdx]) * 0.5 * damp;
+        outData[i] = cur;
+        idx = nextIdx;
+      }
+
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+
+      // Guitar body resonance EQ (wooden low-mid warmth + gentle string brightness)
+      const bodyLow = ctx.createBiquadFilter();
+      bodyLow.type = "peaking"; bodyLow.frequency.value = 190; bodyLow.Q.value = 1.4; bodyLow.gain.value = 4.5;
+      const bodyAir = ctx.createBiquadFilter();
+      bodyAir.type = "lowpass"; bodyAir.frequency.value = Math.min(4200, freq * 7.5);
+      const g = ctx.createGain();
+      const now = ctx.currentTime;
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.32, now + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + totalDur);
+
+      src.connect(bodyLow); bodyLow.connect(bodyAir); bodyAir.connect(g); g.connect(out);
+      src.start(now); src.stop(now + totalDur + 0.02);
+    }
+
+    function playWarmPiano(ctx, out, freq, dur) {
+      const now = ctx.currentTime;
+      const totalDur = Math.max(0.4, Math.min(3.2, dur + 0.65));
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.24, now + 0.009);
+      g.gain.exponentialRampToValueAtTime(0.08, now + 0.14);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + totalDur);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.setValueAtTime(Math.min(5200, freq * 8), now);
+      lp.frequency.exponentialRampToValueAtTime(Math.max(420, freq * 2.2), now + totalDur);
+
+      const harmonics = [
+        { mult: 1, type: "triangle", gain: 0.72, detune: 0 },
+        { mult: 2, type: "sine", gain: 0.28, detune: 2 },
+        { mult: 3, type: "sine", gain: 0.11, detune: -2 },
+        { mult: 1, type: "sine", gain: 0.18, detune: 3.5 }
+      ];
+      harmonics.forEach((h) => {
+        const osc = ctx.createOscillator();
+        const og = ctx.createGain();
+        osc.type = h.type;
+        osc.frequency.value = freq * h.mult;
+        osc.detune.value = h.detune;
+        og.gain.value = h.gain;
+        osc.connect(og); og.connect(lp);
+        osc.start(now); osc.stop(now + totalDur + 0.03);
+      });
+      lp.connect(g); g.connect(out);
+    }
+
+    async function checkLocalSoundFonts(notify = false) {
+      const checkUrl = async (u) => {
+        try { const r = await fetch(u, { method: "HEAD" }); return r.ok; } catch (_) { return false; }
+      };
+      _sfAvailable.guitar = await checkUrl("/public/soundfonts/guitar.sf2");
+      _sfAvailable.piano = await checkUrl("/public/soundfonts/piano.sf2");
+      const statusEl = document.getElementById("sfStatusText");
+      if (statusEl) {
+        if (_sfAvailable.guitar || _sfAvailable.piano) {
+          const found = [_sfAvailable.guitar ? "guitar.sf2" : null, _sfAvailable.piano ? "piano.sf2" : null].filter(Boolean).join(", ");
+          statusEl.textContent = `SoundFont detectado: ${found}. Listo para conectar SpessaSynth/alphaTab en window.EM_SOUNDFONT_ADAPTER.`;
+        } else {
+          statusEl.textContent = "Sin .sf2 local en /public/soundfonts/. Usando motor acústico integrado (Karplus-Strong / Piano cálido).";
+        }
+      }
+      if (notify) showToast(_sfAvailable.guitar || _sfAvailable.piano ? "SoundFont .sf2 detectado" : "Sin .sf2 local; usando Karplus-Strong");
+    }
+
     function playTone(midi, dur = 0.5) {
-      const ctx = ensureAudio(); if (!ctx) return;
-      const now = ctx.currentTime, f = midiToHz(midi + state.capo);
-      const o = ctx.createOscillator(), flt = ctx.createBiquadFilter(), g = ctx.createGain();
-      o.type = "triangle"; o.frequency.value = f;
-      flt.type = "lowpass"; flt.frequency.setValueAtTime(Math.min(f * 5, 3400), now);
-      g.gain.setValueAtTime(0.001, now); g.gain.linearRampToValueAtTime(0.18, now + 0.012); g.gain.exponentialRampToValueAtTime(0.001, now + dur);
-      o.connect(flt); flt.connect(g); g.connect(ctx.destination);
-      o.start(now); o.stop(now + dur + 0.04);
+      const adjMidi = midi + state.capo;
+      // Optional real SoundFont adapter hook (SpessaSynth / alphaTab)
+      if (state.audioEngine === "soundfont" && window.EM_SOUNDFONT_ADAPTER && typeof window.EM_SOUNDFONT_ADAPTER.playNote === "function") {
+        try { window.EM_SOUNDFONT_ADAPTER.playNote(adjMidi, dur); return; } catch (_) {}
+      }
+      const bus = ensureAudioBus(); if (!bus) return;
+      const freq = midiToHz(adjMidi);
+      if (state.audioEngine === "piano-warm") playWarmPiano(bus.ctx, bus.out, freq, dur);
+      else playKarplusStrong(bus.ctx, bus.out, freq, dur);
     }
     function playClick(accent = false) {
       if (!state.metroOn) return;
@@ -1432,9 +1561,46 @@ const Z12_LIB = {"metadata": {"version": "4.5", "tipo": "Catálogo Transmodal Z1
       else if (e.key.toLowerCase() === "l") el.loopToggleBtn.click();
     });
 
+    function setInstrumentMode(mode, preview = true) {
+      const isPiano = mode === "piano-warm";
+      state.audioEngine = mode;
+      const gBtn = document.getElementById("instGuitarBtn");
+      const pBtn = document.getElementById("instPianoBtn");
+      if (gBtn) gBtn.classList.toggle("active", !isPiano);
+      if (pBtn) pBtn.classList.toggle("active", isPiano);
+      const sel = document.getElementById("audioEngineSelect");
+      if (sel && sel.value !== mode) sel.value = mode;
+      const statusEl = document.getElementById("sfStatusText");
+      if (statusEl) {
+        if (mode === "soundfont") {
+          statusEl.textContent = window.EM_SOUNDFONT_ADAPTER
+            ? "Audio activo: SoundFont local (.sf2)."
+            : "Modo SoundFont seleccionado (sin adapter cargado; fallback activo a Karplus-Strong).";
+        } else {
+          statusEl.textContent = isPiano
+            ? "Audio activo: Piano cálido (armónicos + envolvente + sala)."
+            : "Audio activo: Guitarra acústica Karplus-Strong + resonancia de caja.";
+        }
+      }
+      if (preview) playTone(isPiano ? 60 : 57, 0.65);
+    }
+    const _igBtn = document.getElementById("instGuitarBtn");
+    const _ipBtn = document.getElementById("instPianoBtn");
+    if (_igBtn) _igBtn.addEventListener("click", () => { setInstrumentMode("guitar-ks", true); showToast("Sonido: Guitarra acústica"); });
+    if (_ipBtn) _ipBtn.addEventListener("click", () => { setInstrumentMode("piano-warm", true); showToast("Sonido: Piano cálido"); });
+
+    const _aeSel = document.getElementById("audioEngineSelect");
+    if (_aeSel) _aeSel.addEventListener("change", () => {
+      setInstrumentMode(_aeSel.value, true);
+      if (_aeSel.value === "soundfont" && !window.EM_SOUNDFONT_ADAPTER) checkLocalSoundFonts(false);
+    });
+    const _sfBtn = document.getElementById("checkSfBtn");
+    if (_sfBtn) _sfBtn.addEventListener("click", () => checkLocalSoundFonts(true));
+
     loadSavedLessons();
     populateCatalog();
     populateLessonSelectors();
     updateScopeUI();
     renderPrepView();
     renderScore();
+    checkLocalSoundFonts(false);

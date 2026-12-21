@@ -247,6 +247,10 @@
           <button type="button" id="metroToggleBtn" class="btn-toggle on" title="Metrónomo (M)">🎵 Metrónomo</button>
           <div class="beat-dots" id="beatDots"></div>
           <button type="button" id="loopToggleBtn" class="btn-toggle" title="Loop (L)">🔁 Loop</button>
+          <div class="scope-toggle" role="group" aria-label="Instrumento">
+            <button type="button" class="scope-btn active" id="instGuitarBtn">Guitarra</button>
+            <button type="button" class="scope-btn" id="instPianoBtn">Piano</button>
+          </div>
           <div class="scope-toggle" role="group" aria-label="Alcance de reproducción">
             <button type="button" class="scope-btn active" id="scopeRangeBtn">Tramo</button>
             <button type="button" class="scope-btn" id="scopeFullBtn">Completa</button>
@@ -494,9 +498,21 @@
             <option value="1" selected>100%</option><option value="1.2">120%</option><option value="1.4">140%</option>
           </select>
         </div>
+        <div class="field">
+          <label for="audioEngineSelect">Sonido / Motor</label>
+          <select id="audioEngineSelect" aria-label="Motor de audio">
+            <option value="guitar-ks" selected>Guitarra acústica (Karplus-Strong)</option>
+            <option value="piano-warm">Piano cálido</option>
+            <option value="soundfont">SoundFont local (.sf2)</option>
+          </select>
+        </div>
       </div>
+      <div id="sfStatusText" class="lesson-meta" style="padding:2px 0;">Audio activo: Guitarra acústica Karplus-Strong + resonancia de caja (sin .sf2 local detectado).</div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:4px;">
-        <button type="button" id="refToneBtn">🔊 Tono de referencia (La)</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" id="refToneBtn">🔊 Tono de referencia (La)</button>
+          <button type="button" id="checkSfBtn">Detectar .sf2</button>
+        </div>
         <button type="button" class="btn-primary" data-close-modal="opsModal">Listo</button>
       </div>
     </div>
