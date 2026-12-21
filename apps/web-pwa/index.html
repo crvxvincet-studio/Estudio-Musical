@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Espacio Musical — Partituras, Detector YIN y Sistema Solar Z12</title>
+  <meta name="description" content="Espacio Musical: PWA gratuita para enseñanza y composición musical en guitarra y piano con seguimiento por micrófono YIN y motor fractal Z12." />
+  <meta name="keywords" content="#EspacioMusical, #PWA, #Guitarra, #Piano, #EducacionMusical, #MusicXML, #WebAudio, #ApplePWA, #Z12" />
+  <meta property="og:title" content="Espacio Musical" />
+  <meta property="og:description" content="Partituras interactivas, seguimiento de audio YIN y Sistema Solar Z12." />
+  <meta property="og:type" content="website" />
+  <meta name="theme-color" content="#FAF7F2" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Espacio Musical" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/public/icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/public/icons/favicon-32.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="stylesheet" href="/src/styles/theme.css" />
+</head>
+<body>
+  <div class="app-minimal">
+    <header class="topbar-min">
+      <div class="brand">
+        <div class="brand-mark"><img src="/public/icons/icon-192.png" alt="Espacio Musical" /></div>
+        <div style="min-width:0;">
+          <div id="pieceTitle" class="brand-title">Espacio Musical</div>
+          <div id="pieceMeta" class="brand-sub">Guitarra clásica · 4/4 · 76 BPM</div>
+        </div>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <div class="status-chip"><span id="statusDot" class="status-dot"></span><span id="statusText">Listo</span></div>
+        <button id="settingsToggle" class="menu-btn" type="button" aria-label="Abrir configuración" aria-expanded="false" aria-controls="settingsPanel">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+            <line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="stage">
+      <section class="card" aria-label="Partitura">
+        <div id="scoreViewport" class="score-viewport">
+          <div class="score-engraving-frame">
+            <svg id="scoreSvg" class="score-svg" viewBox="0 0 820 292" role="img" aria-label="Partitura interactiva"></svg>
+          </div>
+        </div>
+        <div class="transport-minimal">
+          <button id="prevBtn" class="btn-icon" type="button" title="Retroceder" aria-label="Retroceder">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M11 18V6l-8.5 6L11 18zm1-6l8.5 6V6L12 12z"/></svg>
+          </button>
+          <button id="playBtn" class="btn-primary" type="button" aria-label="Reproducir o pausar"><span id="playIcon">▶</span><span id="playLabel">Play</span></button>
+          <button id="nextBtn" class="btn-icon" type="button" title="Avanzar" aria-label="Avanzar">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg>
+          </button>
+          <button id="micBtn" class="btn-icon" type="button" aria-pressed="false" title="Activar micrófono" aria-label="Micrófono">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/>
+            </svg>
+          </button>
+        </div>
+      </section>
+
+      <aside class="card fractal-pane" aria-label="Sistema Solar Z12">
+        <div class="fractal-frame"><canvas id="fractalCanvas" width="300" height="300"></canvas></div>
+        <div class="compact-meta">
+          <div class="compact-readout">
+            <span id="chordName" class="harmonic-chord">Am · A3</span>
+            <span id="intervalBadge" style="font-size:.7rem;text-transform:uppercase;letter-spacing:.06em;color:var(--sage);font-weight:600;">Reposo</span>
+          </div>
+          <div id="fractalEq" class="compact-status">Z₁₂ · φ=0.618</div>
+          <div class="wave-box"><canvas id="waveCanvas" width="240" height="54"></canvas><span id="waveDbBadge" class="wave-badge">— dB</span></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <span id="detectedNoteLabel" class="compact-status">—</span>
+            <span id="ratioReadout" class="compact-status" style="color:var(--accent);">1:1</span>
+          </div>
+          <div class="meter-bar"><div id="meterFill" class="meter-fill"></div></div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <div id="drawerBackdrop" class="drawer-backdrop"></div>
+  <aside id="settingsPanel" class="drawer" aria-label="Configuración">
+    <div class="drawer-head">
+      <span class="drawer-title">Configuración</span>
+      <button id="drawerCloseBtn" class="pip-close" type="button" aria-label="Cerrar menú">✕</button>
+    </div>
+    <div class="drawer-section">
+      <span class="drawer-label">Partitura &amp; Instrumento</span>
+      <select id="pieceSelect" class="pill-select" style="width:100%;" aria-label="Seleccionar obra"></select>
+      <div class="drawer-row">
+        <label class="btn-soft" for="scoreFileInput" style="flex:1;">Subir MusicXML</label>
+        <input id="scoreFileInput" class="file-input-hidden" type="file" accept=".xml,.musicxml,.json" />
+        <button id="tabToggle" class="btn-soft" type="button" style="flex:1;">Tablatura: Visible</button>
+      </div>
+    </div>
+    <div class="drawer-section">
+      <span class="drawer-label">Fragmento &amp; Bucle</span>
+      <div class="drawer-row">
+        <select id="loopStart" class="pill-select" style="flex:1;"></select>
+        <span>a</span>
+        <select id="loopEnd" class="pill-select" style="flex:1;"></select>
+      </div>
+      <button id="loopToggle" class="btn-soft" type="button" aria-pressed="false" style="width:100%;">Bucle: Off</button>
+    </div>
+    <div class="drawer-section">
+      <span class="drawer-label">Escala &amp; Tónica Z₁₂ (Modulo12)</span>
+      <div class="drawer-row">
+        <select id="z12RootSelect" class="pill-select" style="width:76px;padding:6px 8px;"></select>
+        <select id="z12ScaleSelect" class="pill-select" style="flex:1;padding:6px 8px;"></select>
+      </div>
+    </div>
+    <div class="drawer-section">
+      <span class="drawer-label">Velocidad &amp; Audio</span>
+      <div class="range-row"><span style="font-size:.78rem;">Velocidad</span><input id="speedRange" type="range" min="0.5" max="1.6" step="0.05" value="1.0" /><span id="speedValue" class="range-val">1.00×</span></div>
+      <small id="tempoCalc">Tempo efectivo: 76 BPM</small>
+      <div class="range-row"><span style="font-size:.78rem;">Puerta ruido</span><input id="gateSlider" type="range" min="-80" max="-30" step="1" value="-55" /><span id="gateValue" class="range-val">-55 dB</span></div>
+      <button id="simSignalBtn" class="btn-soft" type="button" style="width:100%;">Probar onda</button>
+    </div>
+    <div class="drawer-section">
+      <span class="drawer-label">Instalación, Pantalla &amp; Memoria</span>
+      <div class="drawer-row">
+        <button id="pipBtn" class="btn-soft" type="button" style="flex:1;">Imagen sobre imagen</button>
+        <button id="broadcastBtn" class="btn-soft" type="button" style="flex:1;">Sincronizar pestañas</button>
+      </div>
+      <button id="installBtn" class="btn-soft" type="button" style="display:none;width:100%;">Instalar Espacio Musical</button>
+      <small id="iosInstallHint">En Safari iOS: pulsa Compartir → Agregar a pantalla de inicio.</small>
+      <div id="storageInfo" class="storage-stat">Calculando cuota estimada…</div>
+    </div>
+  </aside>
+
+  <aside id="pipFloat" class="pip-float" aria-label="Vista flotante">
+    <div id="pipDragHandle" class="pip-head"><span>Vista flotante</span><button id="pipCloseBtn" class="pip-close" type="button">✕</button></div>
+    <div class="pip-body">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;">
+        <span id="pipNote" class="pip-note-big">A3</span>
+        <span id="pipChord" style="font-size:.85rem;color:var(--ink-muted);">Am · Compás 1</span>
+      </div>
+      <div class="wave-box" style="height:44px;"><canvas id="pipWaveCanvas" width="290" height="44"></canvas></div>
+      <div style="display:flex;gap:6px;">
+        <button id="pipPrevBtn" class="btn-soft" type="button" style="flex:1;">⏮</button>
+        <button id="pipPlayBtn" class="btn-primary" type="button" style="flex:2;min-width:0;height:38px;">▶ Play</button>
+        <button id="pipNextBtn" class="btn-soft" type="button" style="flex:1;">⏭</button>
+      </div>
+    </div>
+  </aside>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

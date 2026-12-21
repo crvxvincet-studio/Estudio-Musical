@@ -1,0 +1,65 @@
+// apps/web-pwa/src/data/pieces.js
+export const BUILTIN_PIECES = [
+  {
+    id: "guitar-am",
+    title: "Estudio en La menor",
+    instrument: "guitar",
+    instrumentLabel: "Guitarra clásica",
+    bpm: 76,
+    timeSig: "4/4",
+    subtitle: "Arpegio introductorio · Cuerdas al aire",
+    hasTab: true,
+    filterMin: 75,
+    filterMax: 1350,
+    measures: 4,
+    notes: [
+      { m: 0, b: 0, note: "A3", tab: "5:0", chord: "Am", rootHz: 220.0, dur: 1 },
+      { m: 0, b: 1, note: "E4", tab: "4:2", chord: "Am", rootHz: 220.0, dur: 1 },
+      { m: 0, b: 2, note: "A4", tab: "3:2", chord: "Am", rootHz: 220.0, dur: 1 },
+      { m: 0, b: 3, note: "C5", tab: "2:1", chord: "Am", rootHz: 220.0, dur: 1 },
+      { m: 1, b: 0, note: "D4", tab: "4:0", chord: "Dm", rootHz: 146.83, dur: 1 },
+      { m: 1, b: 1, note: "A4", tab: "3:2", chord: "Dm", rootHz: 146.83, dur: 1 },
+      { m: 1, b: 2, note: "D5", tab: "2:3", chord: "Dm", rootHz: 146.83, dur: 1 },
+      { m: 1, b: 3, note: "F4", tab: "4:3", chord: "Dm", rootHz: 146.83, dur: 1 },
+      { m: 2, b: 0, note: "E4", tab: "4:2", chord: "E7", rootHz: 164.81, dur: 1 },
+      { m: 2, b: 1, note: "G#4", tab: "3:1", chord: "E7", rootHz: 164.81, dur: 1 },
+      { m: 2, b: 2, note: "B4", tab: "2:0", chord: "E7", rootHz: 164.81, dur: 1 },
+      { m: 2, b: 3, note: "D5", tab: "2:3", chord: "E7", rootHz: 164.81, dur: 1 },
+      { m: 3, b: 0, note: "A3", tab: "5:0", chord: "Am", rootHz: 220.0, dur: 1 },
+      { m: 3, b: 1, note: "C5", tab: "2:1", chord: "Am", rootHz: 220.0, dur: 1 },
+      { m: 3, b: 2, note: "E5", tab: "1:0", chord: "Am", rootHz: 220.0, dur: 1 },
+      { m: 3, b: 3, note: "A4", tab: "3:2", chord: "Am", rootHz: 220.0, dur: 1 }
+    ]
+  },
+  {
+    id: "piano-c",
+    title: "Preludio de Estudio en Do mayor",
+    instrument: "piano",
+    instrumentLabel: "Piano",
+    bpm: 88,
+    timeSig: "4/4",
+    subtitle: "Arpegio cantabile · Mano derecha",
+    hasTab: false,
+    filterMin: 65,
+    filterMax: 2100,
+    measures: 4,
+    notes: [
+      { m: 0, b: 0, note: "C4", chord: "C", rootHz: 261.63, dur: 1 },
+      { m: 0, b: 1, note: "E4", chord: "C", rootHz: 261.63, dur: 1 },
+      { m: 0, b: 2, note: "G4", chord: "C", rootHz: 261.63, dur: 1 },
+      { m: 0, b: 3, note: "C5", chord: "C", rootHz: 261.63, dur: 1 },
+      { m: 1, b: 0, note: "A3", chord: "Am", rootHz: 220.00, dur: 1 },
+      { m: 1, b: 1, note: "C4", chord: "Am", rootHz: 220.00, dur: 1 },
+      { m: 1, b: 2, note: "E4", chord: "Am", rootHz: 220.00, dur: 1 },
+      { m: 1, b: 3, note: "A4", chord: "Am", rootHz: 220.00, dur: 1 },
+      { m: 2, b: 0, note: "F4", chord: "F", rootHz: 174.61, dur: 1 },
+      { m: 2, b: 1, note: "A4", chord: "F", rootHz: 174.61, dur: 1 },
+      { m: 2, b: 2, note: "C5", chord: "F", rootHz: 174.61, dur: 1 },
+      { m: 2, b: 3, note: "E5", chord: "F", rootHz: 174.61, dur: 1 },
+      { m: 3, b: 0, note: "G4", chord: "G", rootHz: 196.00, dur: 1 },
+      { m: 3, b: 1, note: "B4", chord: "G", rootHz: 196.00, dur: 1 },
+      { m: 3, b: 2, note: "D5", chord: "G", rootHz: 196.00, dur: 1 },
+      { m: 3, b: 3, note: "C5", chord: "C", rootHz: 261.63, dur: 1 }
+    ]
+  }
+];

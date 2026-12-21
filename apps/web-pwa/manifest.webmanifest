@@ -1,0 +1,32 @@
+{
+  "name": "Espacio Musical — Partituras, Detector YIN y Sistema Solar Z12",
+  "short_name": "Espacio Musical",
+  "description": "PWA modular de composición y enseñanza musical para guitarra y piano con seguimiento por micrófono y motor armónico Z12.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#FAF7F2",
+  "background_color": "#FAF7F2",
+  "lang": "es",
+  "icons": [
+    {
+      "src": "/public/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/public/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/public/icons/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
