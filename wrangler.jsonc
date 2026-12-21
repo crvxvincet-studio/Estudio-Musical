@@ -1,7 +1,8 @@
 {
-  "name": "espacio-musical",
+  "name": "estudio-musical",
   "compatibility_date": "2026-12-01",
   "assets": {
-    "directory": "./apps/web-pwa"
+    "directory": "./apps/web-pwa",
+    "not_found_handling": "single-page-application"
   }
 }
